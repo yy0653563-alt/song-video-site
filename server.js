@@ -288,7 +288,7 @@ async function generateImagesAgnes(queries, count, onStage) {
     try {
       const j = await postJSON(new URL('https://apihub.agnes-ai.com/v1/images/generations'), {
         model: 'agnes-image-2.1-flash',
-        prompt: q + ', cinematic realistic scene, detailed, 16:9 composition, no text',
+        prompt: q + ', cinematic realistic scene, detailed, 9:16 vertical composition, no text',
         n: 1
       }, { 'Authorization': 'Bearer ' + key });
       const d = (j.data && j.data[0]) || {};
@@ -313,7 +313,7 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
   if (images.length < 3) images = await searchImages(queries, imageCount);
   if (images.length < 3) throw new Error('لم أجد صورًا مناسبة. جرّب وصفًا آخر.');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'songvid-'));
-  const size = quality === '720' ? [1280, 720] : [854, 480];
+  const size = quality === '720' ? [720, 1280] : [480, 854];
   const W = size[0], H = size[1];
   const norm = [];
   const credits = [];
@@ -427,7 +427,7 @@ a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:cente
 <label>مدة الفيديو</label>
 <select id="maxSeconds"><option value="30">30 ثانية تجربة</option><option value="60">دقيقة</option><option value="120">دقيقتان</option><option value="180">3 دقائق</option><option value="240" selected>4 دقائق</option></select>
 <label>الجودة</label>
-<select id="quality"><option value="480" selected>480p أسرع وأصغر</option><option value="720">720p أوضح</option></select>
+<select id="quality"><option value="480" selected>480p عامودي أسرع وأصغر</option><option value="720">720p عامودي أوضح</option></select>
 <a class="bot" href="https://mistral-chat-app.onrender.com" target="_blank" rel="noopener">💬 بوت المحادثة مِداد</a>
 <h2>فيديوهاتي المحفوظة</h2>
 <div id="savedList"></div>
