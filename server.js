@@ -281,7 +281,7 @@ async function generateImagesAgnes(queries, count, onStage) {
   const key = process.env.AGNES_API_KEY;
   if (!key) return [];
   const out = [];
-  const want = Math.min(count, 6);
+  const want = Math.min(count, 10);
   for (let i = 0; i < want; i++) {
     const q = queries[i % queries.length];
     if (onStage) onStage(12 + Math.round(10 * i / want), 'توليد صورة بالذكاء ' + (i + 1) + ' من ' + want);
@@ -306,10 +306,11 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
   let duration = await probeDuration(audioFile);
   if (!duration || duration < 3) throw new Error('تعذّرت قراءة مدة الصوت.');
   duration = Math.min(duration, Math.max(10, Math.min(maxSeconds || MAX_SECONDS, MAX_SECONDS)));
-  const imageCount = Math.max(5, Math.min(12, Math.round(duration / 20)));
+  const imageCount = Math.max(6, Math.min(30, Math.round(duration / 4)));
   stage(12, imageSource === 'ai' ? 'توليد صور بمولدنا' : 'اختيار صور تحاكي الأغنية');
   let images = [];
   if (imageSource === 'ai') images = await generateImagesAgnes(queries, imageCount, stage);
+  if (imageSource === 'ai' && images.length >= 3 && images.length < imageCount) { const base = images.slice(); while (images.length < imageCount) images.push(base[images.length % base.length]); }
   if (images.length < 3) images = await searchImages(queries, imageCount);
   if (images.length < 3) throw new Error('لم أجد صورًا مناسبة. جرّب وصفًا آخر.');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'songvid-'));
@@ -350,7 +351,7 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
     'scale=' + Math.round(W * 1.2) + ':' + Math.round(H * 1.2) + ':force_original_aspect_ratio=increase,crop=' + Math.round(W * 1.2) + ':' + Math.round(H * 1.2) + ",rotate='0.03*sin(2*PI*t/" + segDur + ")':fillcolor=black,crop=" + W + ':' + H + ',fps=20',
     'hflip,scale=' + (W * 2) + ':' + (H * 2) + ':force_original_aspect_ratio=increase,crop=' + (W * 2) + ':' + (H * 2) + ",zoompan=z='1+0.12*on/" + frames + "':d=" + frames + ':s=' + W + 'x' + H + ':fps=20'
   ];
-  const transitions = ['fade', 'slideleft', 'slideright', 'slideup', 'slidedown', 'circleopen', 'fadeblack', 'smoothleft', 'wipeleft', 'wiperight'];
+  const transitions = ['fade'];
   let filter = '';
   for (let i = 0; i < n; i++) filter += '[' + i + ':v]' + effects[i % effects.length] + ',format=yuv420p,setsar=1[v' + i + '];';
   let last = 'v0';
