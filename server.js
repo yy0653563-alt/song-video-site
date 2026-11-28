@@ -389,24 +389,55 @@ const PAGE = `<!doctype html>
 <style>
 body{font-family:system-ui,sans-serif;background:#0b1220;color:#e8eefc;margin:0;padding:18px}
 .card{max-width:680px;margin:auto;background:#111c33;border:1px solid #22345c;border-radius:18px;padding:18px}
-h1{margin:0 0 8px;font-size:26px}.sub{color:#a9b8d8;line-height:1.7}
+.top{display:flex;align-items:center;gap:12px}
+h1{margin:0;font-size:26px;flex:1}.sub{color:#a9b8d8;line-height:1.7;margin-top:8px}
 label{display:block;margin:14px 0 6px;color:#cfe0ff}
 input,textarea,select{width:100%;box-sizing:border-box;background:#0b1220;color:#fff;border:1px solid #2a3f6e;border-radius:12px;padding:12px;font-size:16px}
 button{width:100%;margin-top:16px;background:#2563eb;color:#fff;border:0;border-radius:14px;padding:14px;font-size:18px}
 button:disabled{opacity:.5}
+.menu{width:auto;margin:0;background:#1d2f57;padding:10px 14px;font-size:20px}
 .wand{width:auto;margin-top:8px;background:#7c3aed;padding:10px 16px;font-size:16px}
+.sidebar{position:fixed;top:0;right:-320px;width:300px;max-width:85vw;height:100%;background:#0f1a30;border-left:1px solid #22345c;padding:16px;box-sizing:border-box;transition:right .3s;overflow-y:auto;z-index:20}
+.sidebar.open{right:0}
+.sidebar h2{font-size:18px;margin:14px 0 6px}
+.close{width:auto;margin:0;background:#1d2f57;padding:6px 12px;font-size:16px}
+.bot{display:block;margin-top:10px;background:#7c3aed;color:#fff;text-align:center;padding:12px;border-radius:12px;text-decoration:none}
+.saveditem{background:#0b1220;border:1px solid #22345c;border-radius:12px;padding:10px;margin-top:8px}
+.saveditem .t{font-size:14px;line-height:1.6}
+.row{display:flex;gap:8px;margin-top:8px}
+.row button,.row a{flex:1;margin:0;padding:8px;font-size:15px;text-align:center;border-radius:10px;text-decoration:none}
+.del{background:#7f1d1d;color:#fff}.dl2{background:#16a34a;color:#fff}.open2{background:#1d2f57;color:#fff}
 #status{margin-top:12px;line-height:1.7}.err{color:#ff9a9a}
 .barwrap{display:none;margin-top:12px;background:#0b1220;border:1px solid #2a3f6e;border-radius:12px;overflow:hidden;height:22px}
 .bar{height:100%;width:0%;background:linear-gradient(90deg,#7c3aed,#2563eb);transition:width .6s}
 video{width:100%;margin-top:14px;border-radius:14px;display:none}
 a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:center;padding:13px;border-radius:12px;text-decoration:none}
+.savebtn{display:none;background:#334155}
 .credits{font-size:13px;color:#9fb2d8;line-height:1.8;margin-top:10px}
 </style>
 </head>
 <body>
+<div class="sidebar" id="sidebar">
+<button class="close" id="closeSide">✕ إغلاق</button>
+<h2>الخيارات</h2>
+<label>مصدر الصور</label>
+<select id="imageSource"><option value="web" selected>صور من الويب</option><option value="ai">توليد صور بمولدنا Agnes</option></select>
+<label>نوع الصور</label>
+<select id="mood">
+<option value="">تلقائي من النص</option><option value="love">حب</option><option value="separation">فراق</option><option value="enthusiasm">حماس</option><option value="religious">ديني</option><option value="homeland">وطن</option><option value="sad">حزين</option><option value="happy">فرح</option><option value="nature">طبيعة</option><option value="night">ليل</option><option value="winter">شتاء</option>
+</select>
+<label>مدة الفيديو</label>
+<select id="maxSeconds"><option value="30">30 ثانية تجربة</option><option value="60">دقيقة</option><option value="120">دقيقتان</option><option value="180">3 دقائق</option><option value="240" selected>4 دقائق</option></select>
+<label>الجودة</label>
+<select id="quality"><option value="480" selected>480p أسرع وأصغر</option><option value="720">720p أوضح</option></select>
+<a class="bot" href="https://mistral-chat-app.onrender.com" target="_blank" rel="noopener">💬 بوت المحادثة مِداد</a>
+<h2>فيديوهاتي المحفوظة</h2>
+<div id="savedList"></div>
+<button id="clearSaved" class="del" style="margin-top:10px">✕ حذف الكل</button>
+</div>
 <div class="card">
-<h1>🎬 مِشهد الأغنية</h1>
-<div class="sub">ضع أغنية واكتب موضوعها أو كلمات منها، وسيختار الموقع صورًا تحاكي الأغنية ويصنع مقطع فيديو مرتبًا مع الصوت وتنقلات متحركة.</div>
+<div class="top"><button class="menu" id="openSide">☰</button><h1>🎬 مِشهد الأغنية</h1></div>
+<div class="sub">ضع أغنية واكتب موضوعها أو كلمات منها، وسيختار الموقع صورًا تحاكي الأغنية ويصنع مقطع فيديو مرتبًا مع الصوت وتنقلات متحركة. الخيارات في القائمة الجانبية ☰.</div>
 <label>ملف الأغنية من هاتفك</label>
 <input id="file" type="file" accept="audio/*">
 <label>أو رابط MP3 مباشر</label>
@@ -414,26 +445,45 @@ a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:cente
 <label>موضوع الأغنية أو كلمات منها</label>
 <textarea id="text" rows="3" placeholder="مثال: صبية تنتظر بالشتاء"></textarea>
 <button id="wand" class="wand">🪄 عصا الذكاء: وسّع الوصف</button>
-<label>مصدر الصور</label>
-<select id="imageSource"><option value="web" selected>صور من الويب</option><option value="ai">توليد صور بمولدنا Agnes</option></select>
-<label>نوع الصور</label>
-<select id="mood">
-<option value="">تلقائي من النص</option><option value="love">حب</option><option value="separation">فراق</option><option value="enthusiasm">حماس</option><option value="religious">ديني</option><option value="homeland">وطن</option><option value="sad">حزين</option><option value="happy">فرح</option><option value="nature">طبيعة</option><option value="night">ليل</option><option value="winter">شتاء</option>
-</select>
-<label>المدة</label>
-<select id="maxSeconds"><option value="30">تجربة 30 ثانية</option><option value="240" selected>حتى 4 دقائق</option></select>
-<label>الجودة</label>
-<select id="quality"><option value="480" selected>480p أسرع وأصغر</option><option value="720">720p أوضح</option></select>
 <button id="make">اصنع الفيديو</button>
 <div class="barwrap" id="barwrap"><div class="bar" id="bar"></div></div>
 <div id="status"></div>
 <video id="player" controls playsinline></video>
 <a id="dl" class="dl" download="song-video.mp4">⬇️ تنزيل الفيديو</a>
+<button id="saveBtn" class="savebtn">💾 حفظ في فيديوهاتي</button>
 <div id="credits" class="credits"></div>
 </div>
 <script>
 const $ = id => document.getElementById(id);
 let wandQueries = null;
+let current = null;
+$('openSide').onclick = () => $('sidebar').classList.add('open');
+$('closeSide').onclick = () => $('sidebar').classList.remove('open');
+function loadSaved(){ try { return JSON.parse(localStorage.getItem('songvid_saved') || '[]'); } catch(e){ return []; } }
+function storeSaved(list){ localStorage.setItem('songvid_saved', JSON.stringify(list.slice(0, 20))); }
+function renderSaved(){
+  const list = loadSaved();
+  const box = $('savedList');
+  box.innerHTML = list.length ? '' : '<div class="t">لا فيديوهات محفوظة بعد.</div>';
+  list.forEach((it, idx) => {
+    const d = document.createElement('div'); d.className = 'saveditem';
+    d.innerHTML = '<div class="t"></div><div class="row"><button class="open2">فتح</button><a class="dl2" download="song-video.mp4">⬇️ تنزيل</a><button class="del">✕</button></div>';
+    d.querySelector('.t').textContent = (it.title || 'فيديو') + ' — ' + (it.theme || '') + ' — ' + (it.duration || '') + ' ثانية';
+    d.querySelector('.open2').onclick = () => { const p = $('player'); p.src = it.videoUrl; p.style.display='block'; $('dl').href = it.videoUrl; $('dl').style.display='block'; $('sidebar').classList.remove('open'); };
+    d.querySelector('.dl2').href = it.videoUrl;
+    d.querySelector('.del').onclick = () => { const l = loadSaved(); l.splice(idx, 1); storeSaved(l); renderSaved(); };
+    box.appendChild(d);
+  });
+}
+$('clearSaved').onclick = () => { storeSaved([]); renderSaved(); };
+$('saveBtn').onclick = () => {
+  if (!current) return;
+  const list = loadSaved();
+  if (!list.some(x => x.videoUrl === current.videoUrl)) list.unshift(current);
+  storeSaved(list); renderSaved();
+  $('status').textContent = 'حُفظ في فيديوهاتي داخل القائمة الجانبية.';
+};
+renderSaved();
 $('wand').onclick = async () => {
   const st = $('status'); st.className='';
   if (!$('text').value.trim()) { st.className='err'; st.textContent='اكتب كم كلمة أولًا، مثل: صبية تنتظر بالشتاء'; return; }
@@ -449,7 +499,7 @@ $('wand').onclick = async () => {
 };
 $('make').onclick = async () => {
   const st = $('status'); st.className=''; st.textContent='بدء العمل…';
-  $('make').disabled = true; $('player').style.display='none'; $('dl').style.display='none'; $('credits').textContent='';
+  $('make').disabled = true; $('player').style.display='none'; $('dl').style.display='none'; $('saveBtn').style.display='none'; $('credits').textContent='';
   $('barwrap').style.display='block'; $('bar').style.width='2%';
   try {
     let r;
@@ -473,6 +523,8 @@ $('make').onclick = async () => {
       if (job.status === 'done') {
         const p = $('player'); p.src = job.videoUrl; p.style.display='block';
         const dl = $('dl'); dl.href = job.videoUrl; dl.style.display='block';
+        current = { videoUrl: job.videoUrl, theme: job.theme, duration: job.duration, title: $('text').value.slice(0, 40) };
+        $('saveBtn').style.display='block';
         st.textContent = 'تم. نوع الصور: ' + job.theme + '، مدة الفيديو: ' + job.duration + ' ثانية.';
         $('credits').textContent = 'مصادر الصور: ' + (job.credits || []).map(c => (c.title || 'صورة') + (c.creator ? ' — ' + c.creator : '') + (c.license ? ' (' + c.license.trim() + ')' : '')).join(' | ');
         break;
@@ -485,7 +537,6 @@ $('make').onclick = async () => {
 </script>
 </body>
 </html>`;
-
 
 function sendJSON(res, code, obj) {
   const body = JSON.stringify(obj);
