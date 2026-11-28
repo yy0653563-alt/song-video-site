@@ -306,7 +306,7 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
   let duration = await probeDuration(audioFile);
   if (!duration || duration < 3) throw new Error('تعذّرت قراءة مدة الصوت.');
   duration = Math.min(duration, Math.max(10, Math.min(maxSeconds || MAX_SECONDS, MAX_SECONDS)));
-  const imageCount = Math.max(6, Math.min(30, Math.round(duration / 4)));
+  const imageCount = Math.max(6, Math.min(20, Math.round(duration / 4)));
   stage(12, imageSource === 'ai' ? 'توليد صور بمولدنا' : 'اختيار صور تحاكي الأغنية');
   let images = [];
   if (imageSource === 'ai') images = await generateImagesAgnes(queries, imageCount, stage);
@@ -339,8 +339,8 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
   const XF = 0.8;
   const segDur = (duration + (n - 1) * XF) / n;
   const frames = Math.max(10, Math.round(segDur * 20));
+  const segs = [];
   const inputs = [];
-  for (const f of norm) inputs.push('-loop', '1', '-t', String(segDur), '-i', f);
   const effects = [
     'scale=' + (W * 2) + ':' + (H * 2) + ':force_original_aspect_ratio=increase,crop=' + (W * 2) + ':' + (H * 2) + ",zoompan=z='1+0.14*on/" + frames + "':d=" + frames + ':s=' + W + 'x' + H + ':fps=20',
     'scale=' + (W * 2) + ':' + (H * 2) + ':force_original_aspect_ratio=increase,crop=' + (W * 2) + ':' + (H * 2) + ",zoompan=z='1.14-0.14*on/" + frames + "':d=" + frames + ':s=' + W + 'x' + H + ':fps=20',
@@ -352,8 +352,15 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
     'hflip,scale=' + (W * 2) + ':' + (H * 2) + ':force_original_aspect_ratio=increase,crop=' + (W * 2) + ':' + (H * 2) + ",zoompan=z='1+0.12*on/" + frames + "':d=" + frames + ':s=' + W + 'x' + H + ':fps=20'
   ];
   const transitions = ['fade'];
+  for (let i = 0; i < n; i++) {
+    const segFile = path.join(dir, 'seg' + i + '.mp4');
+    await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-loop', '1', '-t', String(segDur), '-i', norm[i], '-vf', effects[i % effects.length] + ',format=yuv420p,setsar=1', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-threads', '2', '-an', segFile]);
+    segs.push(segFile);
+    stage(42 + Math.round(28 * (i + 1) / n), 'صناعة الفيديو والتنقلات');
+  }
+  for (const f of segs) inputs.push('-i', f);
   let filter = '';
-  for (let i = 0; i < n; i++) filter += '[' + i + ':v]' + effects[i % effects.length] + ',format=yuv420p,setsar=1[v' + i + '];';
+  for (let i = 0; i < n; i++) filter += '[' + i + ':v]format=yuv420p,setsar=1[v' + i + '];';
   let last = 'v0';
   for (let i = 1; i < n; i++) {
     const offset = (segDur * i - XF * i).toFixed(3);
@@ -364,10 +371,10 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
   filter = filter.replace(/;$/, '');
   const id = crypto.randomBytes(8).toString('hex');
   const outFile = path.join(os.tmpdir(), 'songvideo-' + id + '.mp4');
-  stage(42, 'صناعة الفيديو والتنقلات');
+  stage(70, 'صناعة الفيديو والتنقلات');
   await runFfmpegProgress(['-hide_banner', '-loglevel', 'error', '-progress', 'pipe:2', ...inputs, '-t', String(duration), '-i', audioFile,
-    '-filter_complex', filter, '-map', '[vout]', '-map', n + ':a:0', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-c:a', 'aac', '-b:a', '128k', '-shortest', '-movflags', '+faststart', outFile],
-    duration, frac => stage(42 + Math.round(55 * frac), 'صناعة الفيديو والتنقلات'));
+    '-filter_complex', filter, '-map', '[vout]', '-map', n + ':a:0', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-threads', '2', '-c:a', 'aac', '-b:a', '128k', '-shortest', '-movflags', '+faststart', outFile],
+    duration, frac => stage(70 + Math.round(27 * frac), 'صناعة الفيديو والتنقلات'));
   stage(100, 'اكتمل الفيديو');
   return { id, theme: THEMES[theme].ar, credits, duration: Math.round(duration) };
 }
