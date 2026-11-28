@@ -1,0 +1,1 @@
+{"dependencies":{"ffmpeg-static":"^5.2.0"},"description":"Arabic MP3 cutter: paste a direct MP3 link, choose a segment, download it compressed.","engines":{"node":">=18"},"main":"server.js","name":"song-video-site","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0"}
