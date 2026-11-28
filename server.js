@@ -91,13 +91,13 @@ function readBody(req, maxBytes) {
   });
 }
 async function fetchJSON(u) {
-  const res = await fetchFollow(u, { 'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json' });
+  const res = await fetchFollow(u, { 'User-Agent': 'SongVideoSite/1.0 (Arabic song-to-video site; contact via GitHub yy0653563-alt)', 'Accept': 'application/json' });
   const buf = await readBody(res, 5 * 1024 * 1024);
   if (res.statusCode !== 200) throw new Error('تعذّر جلب الصور.');
   return JSON.parse(buf.toString('utf8'));
 }
 async function downloadToFile(u, dest, maxBytes) {
-  const res = await fetchFollow(u, { 'User-Agent': 'Mozilla/5.0', 'Accept': '*/*' });
+  const res = await fetchFollow(u, { 'User-Agent': 'SongVideoSite/1.0 (Arabic song-to-video site; contact via GitHub yy0653563-alt)', 'Accept': '*/*' });
   if (res.statusCode !== 200) { res.resume(); throw new Error('تعذّر جلب الملف.'); }
   await new Promise((resolve, reject) => {
     const out = fs.createWriteStream(dest); let total = 0;
@@ -158,6 +158,24 @@ async function searchImages(theme, count) {
         if (found.length >= count) break;
       }
     } catch (e) {}
+  }
+  if (found.length < 3) {
+    for (const q of queries) {
+      if (found.length >= count) break;
+      const u = new URL('https://api.openverse.org/v1/images/');
+      u.searchParams.set('q', q);
+      u.searchParams.set('page_size', '20');
+      try {
+        const j = await fetchJSON(u);
+        for (const r of (j.results || [])) {
+          const url = r.url || r.thumbnail;
+          if (!url || seen.has(url)) continue;
+          seen.add(url);
+          found.push({ url, title: r.title || '', creator: r.creator || '', license: ((r.license || '') + ' ' + (r.license_version || '')).trim(), source: r.foreign_landing_url || '' });
+          if (found.length >= count) break;
+        }
+      } catch (e) {}
+    }
   }
   return found;
 }
