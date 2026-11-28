@@ -514,6 +514,8 @@ a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:cente
 <button id="wand" class="wand">🪄 عصا الذكاء: وسّع الوصف</button>
 <label>مصدر الصور</label>
 <select id="imageSource"><option value="web" selected>صور من الويب</option><option value="ai">توليد صور بمولدنا Agnes</option></select>
+<label>طريقة الصناعة</label>
+<select id="renderMode"><option value="phone" selected>على الهاتف (أسرع)</option><option value="server">على السيرفر</option></select>
 <button id="make">اصنع الفيديو</button>
 <div class="barwrap" id="barwrap"><div class="bar" id="bar"></div></div>
 <div id="status"></div>
@@ -786,7 +788,7 @@ $('make').onclick = async () => {
   $('barwrap').style.display='block'; $('bar').style.width='2%';
   try {
     let done = false;
-    if (window.VideoEncoder) { try { done = await browserRender(st); } catch (e) { done = false; } }
+    if ($('renderMode').value === 'phone' && window.VideoEncoder) { try { done = await browserRender(st); } catch (e) { done = false; } }
     if (!done) await serverRender(st);
   } catch(e){ st.className='err'; st.textContent=e.message || 'حدث خطأ.'; }
   $('make').disabled = false;
