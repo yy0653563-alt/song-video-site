@@ -262,7 +262,43 @@ function runFfmpegProgress(args, totalSeconds, onProgress) {
     p.on('close', code => code === 0 ? resolve() : reject(new Error('فشل إنشاء الفيديو.')));
   });
 }
-async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueries, onStage) {
+function postJSON(u, payload, headers) {
+  return new Promise((resolve, reject) => {
+    const body = JSON.stringify(payload);
+    const lib = u.protocol === 'https:' ? https : http;
+    const req = lib.request(u, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), ...(headers || {}) } }, res => {
+      readBody(res, 20 * 1024 * 1024).then(buf => {
+        if (res.statusCode < 200 || res.statusCode >= 300) { reject(new Error('رفض مولد الصور الطلب.')); return; }
+        try { resolve(JSON.parse(buf.toString('utf8'))); } catch (e) { reject(new Error('رد غير صالح من مولد الصور.')); }
+      }).catch(reject);
+    });
+    req.on('error', reject);
+    req.setTimeout(120000, () => req.destroy(new Error('انتهت مهلة توليد الصورة.')));
+    req.end(body);
+  });
+}
+async function generateImagesAgnes(queries, count, onStage) {
+  const key = process.env.AGNES_API_KEY;
+  if (!key) return [];
+  const out = [];
+  const want = Math.min(count, 6);
+  for (let i = 0; i < want; i++) {
+    const q = queries[i % queries.length];
+    if (onStage) onStage(12 + Math.round(10 * i / want), 'توليد صورة بالذكاء ' + (i + 1) + ' من ' + want);
+    try {
+      const j = await postJSON(new URL('https://apihub.agnes-ai.com/v1/images/generations'), {
+        model: 'agnes-image-2.1-flash',
+        prompt: q + ', cinematic realistic scene, detailed, 16:9 composition, no text',
+        n: 1
+      }, { 'Authorization': 'Bearer ' + key });
+      const d = (j.data && j.data[0]) || {};
+      if (d.url) out.push({ url: d.url, title: 'صورة مولدة: ' + q, creator: 'Agnes', license: 'AI generated', source: '' });
+      else if (d.b64_json) out.push({ b64: d.b64_json, title: 'صورة مولدة: ' + q, creator: 'Agnes', license: 'AI generated', source: '' });
+    } catch (e) {}
+  }
+  return out;
+}
+async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueries, onStage, imageSource) {
   const stage = (pct, label) => { if (onStage) onStage(pct, label); };
   const theme = classify(text, mood);
   const queries = buildQueries(text, mood, givenQueries);
@@ -271,8 +307,10 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
   if (!duration || duration < 3) throw new Error('تعذّرت قراءة مدة الصوت.');
   duration = Math.min(duration, Math.max(10, Math.min(maxSeconds || MAX_SECONDS, MAX_SECONDS)));
   const imageCount = Math.max(5, Math.min(12, Math.round(duration / 20)));
-  stage(12, 'اختيار صور تحاكي الأغنية');
-  const images = await searchImages(queries, imageCount);
+  stage(12, imageSource === 'ai' ? 'توليد صور بمولدنا' : 'اختيار صور تحاكي الأغنية');
+  let images = [];
+  if (imageSource === 'ai') images = await generateImagesAgnes(queries, imageCount, stage);
+  if (images.length < 3) images = await searchImages(queries, imageCount);
   if (images.length < 3) throw new Error('لم أجد صورًا مناسبة. جرّب وصفًا آخر.');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'songvid-'));
   const size = quality === '720' ? [1280, 720] : [854, 480];
@@ -283,7 +321,8 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
   async function prep(i) {
     const raw = path.join(dir, 'img' + i + '.bin');
     const jpg = path.join(dir, 'norm' + i + '.jpg');
-    await downloadToFile(new URL(images[i].url), raw, 15 * 1024 * 1024);
+    if (images[i].b64) fs.writeFileSync(raw, Buffer.from(images[i].b64, 'base64'));
+    else await downloadToFile(new URL(images[i].url), raw, 15 * 1024 * 1024);
     await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-i', raw, '-vf', 'scale=' + W + ':' + H + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H, '-frames:v', '1', '-q:v', '3', jpg]);
     done++;
     stage(15 + Math.round(25 * done / images.length), 'تجهيز الصور ' + done + ' من ' + images.length);
@@ -331,11 +370,11 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
   stage(100, 'اكتمل الفيديو');
   return { id, theme: THEMES[theme].ar, credits, duration: Math.round(duration) };
 }
-function startJob(audioFile, text, mood, quality, maxSeconds, givenQueries) {
+function startJob(audioFile, text, mood, quality, maxSeconds, givenQueries, imageSource) {
   const jobId = crypto.randomBytes(8).toString('hex');
   const job = { id: jobId, status: 'working', progress: 2, stage: 'بدء العمل', started: Date.now() };
   jobs.set(jobId, job);
-  buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueries, (pct, label) => { job.progress = pct; job.stage = label; })
+  buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueries, (pct, label) => { job.progress = pct; job.stage = label; }, imageSource)
     .then(out => { job.status = 'done'; job.progress = 100; job.stage = 'اكتمل الفيديو'; job.videoUrl = '/api/video?id=' + out.id; job.theme = out.theme; job.credits = out.credits; job.duration = out.duration; })
     .catch(e => { job.status = 'error'; job.error = e.message || 'حدث خطأ.'; });
   return jobId;
@@ -375,6 +414,8 @@ a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:cente
 <label>موضوع الأغنية أو كلمات منها</label>
 <textarea id="text" rows="3" placeholder="مثال: صبية تنتظر بالشتاء"></textarea>
 <button id="wand" class="wand">🪄 عصا الذكاء: وسّع الوصف</button>
+<label>مصدر الصور</label>
+<select id="imageSource"><option value="web" selected>صور من الويب</option><option value="ai">توليد صور بمولدنا Agnes</option></select>
 <label>نوع الصور</label>
 <select id="mood">
 <option value="">تلقائي من النص</option><option value="love">حب</option><option value="separation">فراق</option><option value="enthusiasm">حماس</option><option value="religious">ديني</option><option value="homeland">وطن</option><option value="sad">حزين</option><option value="happy">فرح</option><option value="nature">طبيعة</option><option value="night">ليل</option><option value="winter">شتاء</option>
@@ -413,11 +454,11 @@ $('make').onclick = async () => {
   try {
     let r;
     const file = $('file').files[0];
-    const qs = '?text=' + encodeURIComponent($('text').value) + '&mood=' + encodeURIComponent($('mood').value) + '&quality=' + $('quality').value + '&maxSeconds=' + $('maxSeconds').value + '&queries=' + encodeURIComponent(JSON.stringify(wandQueries));
+    const qs = '?text=' + encodeURIComponent($('text').value) + '&mood=' + encodeURIComponent($('mood').value) + '&quality=' + $('quality').value + '&maxSeconds=' + $('maxSeconds').value + '&imageSource=' + $('imageSource').value + '&queries=' + encodeURIComponent(JSON.stringify(wandQueries));
     if (file) {
       r = await fetch('/api/make-file' + qs, { method:'POST', headers:{'Content-Type': file.type || 'audio/mpeg'}, body: file });
     } else if ($('url').value.trim()) {
-      r = await fetch('/api/make-url', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ url:$('url').value.trim(), text:$('text').value, mood:$('mood').value, quality:$('quality').value, maxSeconds:Number($('maxSeconds').value), queries: wandQueries }) });
+      r = await fetch('/api/make-url', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ url:$('url').value.trim(), text:$('text').value, mood:$('mood').value, quality:$('quality').value, maxSeconds:Number($('maxSeconds').value), queries: wandQueries, imageSource: $('imageSource').value }) });
     } else { throw new Error('اختر ملف أغنية أو ضع رابط MP3.'); }
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || 'فشل بدء العمل.');
@@ -488,7 +529,7 @@ const server = http.createServer(async (req, res) => {
       if (!data.url) { sendJSON(res, 400, { error: 'ضع رابط الأغنية.' }); return; }
       const audioFile = path.join(os.tmpdir(), 'songaudio-' + crypto.randomBytes(6).toString('hex') + '.bin');
       await downloadToFile(new URL(data.url.trim()), audioFile, MAX_AUDIO_BYTES);
-      const jobId = startJob(audioFile, data.text, data.mood, data.quality, data.maxSeconds, data.queries);
+      const jobId = startJob(audioFile, data.text, data.mood, data.quality, data.maxSeconds, data.queries, data.imageSource);
       sendJSON(res, 200, { jobId });
       return;
     }
@@ -499,7 +540,7 @@ const server = http.createServer(async (req, res) => {
       fs.writeFileSync(audioFile, buf);
       let given = null;
       try { given = JSON.parse(u.searchParams.get('queries') || 'null'); } catch (e) {}
-      const jobId = startJob(audioFile, u.searchParams.get('text'), u.searchParams.get('mood'), u.searchParams.get('quality'), Number(u.searchParams.get('maxSeconds')), given);
+      const jobId = startJob(audioFile, u.searchParams.get('text'), u.searchParams.get('mood'), u.searchParams.get('quality'), Number(u.searchParams.get('maxSeconds')), given, u.searchParams.get('imageSource'));
       sendJSON(res, 200, { jobId });
       return;
     }
