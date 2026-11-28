@@ -509,6 +509,8 @@ a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:cente
 <div class="sub">ضع أغنية واكتب موضوعها أو كلمات منها، وسيختار الموقع صورًا تحاكي الأغنية ويصنع مقطع فيديو مرتبًا مع الصوت وتنقلات متحركة. بقية الخيارات في القائمة الجانبية ☰.</div>
 <label>ملف الأغنية من هاتفك</label>
 <input id="file" type="file" accept="audio/*">
+<div id="fileInfo" class="sub"></div>
+<audio id="preview" controls style="display:none;width:100%;margin-top:8px"></audio>
 <label>أو رابط MP3 مباشر</label>
 <input id="url" placeholder="https://...mp3">
 <label>موضوع الأغنية أو كلمات منها</label>
@@ -528,6 +530,24 @@ a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:cente
 const $ = id => document.getElementById(id);
 let wandQueries = null;
 let current = null;
+function fmtDur(s){ if (!isFinite(s)) return ''; const m = Math.floor(s / 60); const ss = Math.round(s % 60); return m + ':' + String(ss).padStart(2, '0'); }
+$('file').onchange = () => {
+  const f = $('file').files[0];
+  const p = $('preview');
+  if (!f) { p.style.display = 'none'; $('fileInfo').textContent = ''; return; }
+  p.src = URL.createObjectURL(f);
+  p.style.display = 'block';
+  $('fileInfo').textContent = 'المقطع: ' + f.name + ' — الحجم: ' + (f.size / 1048576).toFixed(1) + ' MB — اسمعه للتأكد قبل الصناعة.';
+  p.onloadedmetadata = () => { $('fileInfo').textContent = 'المقطع: ' + f.name + ' — الحجم: ' + (f.size / 1048576).toFixed(1) + ' MB — المدة: ' + fmtDur(p.duration) + ' — اسمعه للتأكد قبل الصناعة.'; };
+};
+$('url').onchange = () => {
+  const v = $('url').value.trim();
+  const p = $('preview');
+  if (!v) return;
+  p.src = v;
+  p.style.display = 'block';
+  $('fileInfo').textContent = 'اسمع الرابط للتأكد قبل الصناعة.';
+};
 $('openSide').onclick = () => $('sidebar').classList.add('open');
 $('closeSide').onclick = () => $('sidebar').classList.remove('open');
 function loadSaved(){ try { return JSON.parse(localStorage.getItem('songvid_saved') || '[]'); } catch(e){ return []; } }
