@@ -353,8 +353,18 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
     'hflip,scale=' + SW + ':' + SH + ':force_original_aspect_ratio=increase,crop=' + SW + ':' + SH + ",zoompan=z='1+0.12*on/" + frames + "':d=" + frames + ':s=' + W + 'x' + H + ':fps=15'
   ];
   const transitions = ['fade'];
+  const twoStage = n > 14;
+  if (twoStage) {
+    inputs.length = 0;
+    for (let i = 0; i < n; i++) {
+      const segFile = path.join(dir, 'seg' + i + '.mp4');
+      await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-loop', '1', '-t', String(segDur), '-i', norm[i], '-vf', effects[i % effects.length] + ',format=yuv420p,setsar=1', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-threads', '2', '-an', segFile]);
+      inputs.push('-i', segFile);
+      stage(42 + Math.round(28 * (i + 1) / n), 'صناعة الفيديو والتنقلات');
+    }
+  }
   let filter = '';
-  for (let i = 0; i < n; i++) filter += '[' + i + ':v]' + effects[i % effects.length] + ',format=yuv420p,setsar=1[v' + i + '];';
+  for (let i = 0; i < n; i++) filter += '[' + i + ':v]' + (twoStage ? '' : effects[i % effects.length] + ',') + 'format=yuv420p,setsar=1[v' + i + '];';
   let last = 'v0';
   for (let i = 1; i < n; i++) {
     const offset = (segDur * i - XF * i).toFixed(3);
@@ -365,10 +375,10 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
   filter = filter.replace(/;$/, '');
   const id = crypto.randomBytes(8).toString('hex');
   const outFile = path.join(os.tmpdir(), 'songvideo-' + id + '.mp4');
-  stage(42, 'صناعة الفيديو والتنقلات');
+  stage(twoStage ? 70 : 42, 'صناعة الفيديو والتنقلات');
   await runFfmpegProgress(['-hide_banner', '-loglevel', 'error', '-progress', 'pipe:2', ...inputs, '-t', String(duration), '-i', audioFile,
     '-filter_complex_threads', '2', '-filter_complex', filter, '-map', '[vout]', '-map', n + ':a:0', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-threads', '2', '-c:a', 'aac', '-b:a', '128k', '-shortest', '-movflags', '+faststart', outFile],
-    duration, frac => stage(42 + Math.round(55 * frac), 'صناعة الفيديو والتنقلات'));
+    duration, frac => stage((twoStage ? 70 : 42) + Math.round((twoStage ? 27 : 55) * frac), 'صناعة الفيديو والتنقلات'));
   stage(100, 'اكتمل الفيديو');
   return { id, theme: THEMES[theme].ar, credits, duration: Math.round(duration) };
 }
@@ -512,13 +522,24 @@ $('make').onclick = async () => {
     } else if ($('url').value.trim()) {
       r = await fetch('/api/make-url', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ url:$('url').value.trim(), text:$('text').value, mood:$('mood').value, quality:$('quality').value, maxSeconds:Number($('maxSeconds').value), queries: wandQueries, imageSource: $('imageSource').value }) });
     } else { throw new Error('اختر ملف أغنية أو ضع رابط MP3.'); }
-    const j = await r.json();
+    let j = {};
+    try { j = JSON.parse(await r.text()); } catch (e) { throw new Error('انقطع الاتصال بالخادم. جرّب مرة ثانية.'); }
     if (!r.ok) throw new Error(j.error || 'فشل بدء العمل.');
     const jobId = j.jobId;
+    let fails = 0;
     while (true) {
       await new Promise(res => setTimeout(res, 2000));
-      const jr = await fetch('/api/job?id=' + jobId);
-      const job = await jr.json();
+      let jr, job;
+      try {
+        jr = await fetch('/api/job?id=' + jobId);
+        job = JSON.parse(await jr.text());
+      } catch (e) {
+        fails++;
+        if (fails > 30) throw new Error('انقطع الاتصال بالخادم. جرّب مرة ثانية.');
+        st.textContent = 'انقطع الاتصال لحظة، عم أكمل المتابعة…';
+        continue;
+      }
+      fails = 0;
       if (!jr.ok) throw new Error(job.error || 'ضاع العمل.');
       $('bar').style.width = (job.progress || 0) + '%';
       st.textContent = (job.stage || 'جارٍ العمل') + ' — ' + (job.progress || 0) + '% — مرّ ' + (job.elapsed || 0) + ' ثانية';
