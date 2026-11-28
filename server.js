@@ -298,6 +298,52 @@ async function generateImagesAgnes(queries, count, onStage) {
   }
   return out;
 }
+async function detectChangePoints(audioFile, duration, n, dir) {
+  const uniform = [];
+  for (let k = 1; k < n; k++) uniform.push(duration * k / n);
+  try {
+    const pcmFile = path.join(dir, 'beats.f32');
+    await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-i', audioFile, '-t', String(duration), '-ac', '1', '-ar', '22050', '-f', 'f32le', pcmFile]);
+    const buf = fs.readFileSync(pcmFile);
+    const samples = new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.length / 4));
+    const hop = 512, win = 1024;
+    const framesN = Math.floor(samples.length / hop);
+    if (framesN < 100) return uniform;
+    const onset = new Float32Array(framesN);
+    let prevLog = -12;
+    for (let i = 0; i < framesN; i++) {
+      let sum = 0;
+      const start = i * hop;
+      const end = Math.min(samples.length, start + win);
+      for (let j = start; j < end; j++) sum += samples[j] * samples[j];
+      const e = Math.sqrt(sum / Math.max(1, end - start));
+      const lg = Math.log(e + 1e-6);
+      onset[i] = Math.max(0, lg - prevLog);
+      prevLog = lg;
+    }
+    const peaks = [];
+    for (let i = 2; i < framesN - 2; i++) {
+      const v = onset[i];
+      if (v > 0.25 && v >= onset[i - 1] && v >= onset[i + 1] && v >= onset[i - 2] && v >= onset[i + 2]) peaks.push({ t: i * hop / 22050, s: v });
+    }
+    if (peaks.length < n) return uniform;
+    const interval = duration / n;
+    const winSec = Math.min(1.6, interval * 0.45);
+    const changes = [];
+    let prev = 0;
+    for (let k = 1; k < n; k++) {
+      const target = duration * k / n;
+      let best = null;
+      for (const p of peaks) {
+        if (Math.abs(p.t - target) <= winSec && p.t > prev + 1.2 && p.t < duration - 1) { if (!best || p.s > best.s) best = p; }
+      }
+      const c = best ? best.t : target;
+      changes.push(c);
+      prev = c;
+    }
+    return changes;
+  } catch (e) { return uniform; }
+}
 async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueries, onStage, imageSource) {
   const stage = (pct, label) => { if (onStage) onStage(pct, label); };
   const theme = classify(text, mood);
@@ -337,37 +383,48 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
   if (norm.length < 3) throw new Error('تعذّر تجهيز الصور.');
   const n = norm.length;
   const XF = 0.8;
-  const segDur = (duration + (n - 1) * XF) / n;
-  const frames = Math.max(10, Math.round(segDur * 15));
+  const changes = await detectChangePoints(audioFile, duration, n, dir);
+  console.log('change points', changes.map(c => Math.round(c * 10) / 10).join(','));
+  const segDurs = [];
+  for (let i = 0; i < n; i++) {
+    const start = i === 0 ? 0 : changes[i - 1] - XF / 2;
+    const end = i === n - 1 ? duration : changes[i] + XF / 2;
+    segDurs.push(Math.max(1, end - start));
+  }
   const SW = Math.round(W * 1.5 / 2) * 2, SH = Math.round(H * 1.5 / 2) * 2;
   const inputs = [];
-  for (const f of norm) inputs.push('-loop', '1', '-t', String(segDur), '-i', f);
-  const effects = [
-    'scale=' + SW + ':' + SH + ':force_original_aspect_ratio=increase,crop=' + SW + ':' + SH + ",zoompan=z='1+0.14*on/" + frames + "':d=" + frames + ':s=' + W + 'x' + H + ':fps=15',
-    'scale=' + SW + ':' + SH + ':force_original_aspect_ratio=increase,crop=' + SW + ':' + SH + ",zoompan=z='1.14-0.14*on/" + frames + "':d=" + frames + ':s=' + W + 'x' + H + ':fps=15',
-    'scale=' + Math.round(W * 1.25) + ':' + H + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)*(t/" + segDur + ")':y='(in_h-out_h)/2',fps=15",
-    'scale=' + Math.round(W * 1.25) + ':' + H + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)*(1-t/" + segDur + ")':y='(in_h-out_h)/2',fps=15",
-    'scale=' + W + ':' + Math.round(H * 1.25) + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)/2':y='(in_h-out_h)*(t/" + segDur + ")',fps=15",
-    'scale=' + W + ':' + Math.round(H * 1.25) + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)/2':y='(in_h-out_h)*(1-t/" + segDur + ")',fps=15",
-    'scale=' + Math.round(W * 1.25) + ':' + Math.round(H * 1.25) + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)*(t/" + segDur + ")':y='(in_h-out_h)*(t/" + segDur + ")',fps=15",
-    'hflip,scale=' + SW + ':' + SH + ':force_original_aspect_ratio=increase,crop=' + SW + ':' + SH + ",zoompan=z='1+0.12*on/" + frames + "':d=" + frames + ':s=' + W + 'x' + H + ':fps=15'
-  ];
+  for (let i = 0; i < n; i++) inputs.push('-loop', '1', '-t', String(segDurs[i]), '-i', norm[i]);
+  function makeEffect(i) {
+    const sd = segDurs[i];
+    const fr = Math.max(10, Math.round(sd * 15));
+    const list = [
+      'scale=' + SW + ':' + SH + ':force_original_aspect_ratio=increase,crop=' + SW + ':' + SH + ",zoompan=z='1+0.14*on/" + fr + "':d=" + fr + ':s=' + W + 'x' + H + ':fps=15',
+      'scale=' + SW + ':' + SH + ':force_original_aspect_ratio=increase,crop=' + SW + ':' + SH + ",zoompan=z='1.14-0.14*on/" + fr + "':d=" + fr + ':s=' + W + 'x' + H + ':fps=15',
+      'scale=' + Math.round(W * 1.25) + ':' + H + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)*(t/" + sd + ")':y='(in_h-out_h)/2',fps=15",
+      'scale=' + Math.round(W * 1.25) + ':' + H + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)*(1-t/" + sd + ")':y='(in_h-out_h)/2',fps=15",
+      'scale=' + W + ':' + Math.round(H * 1.25) + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)/2':y='(in_h-out_h)*(t/" + sd + ")',fps=15",
+      'scale=' + W + ':' + Math.round(H * 1.25) + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)/2':y='(in_h-out_h)*(1-t/" + sd + ")',fps=15",
+      'scale=' + Math.round(W * 1.25) + ':' + Math.round(H * 1.25) + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)*(t/" + sd + ")':y='(in_h-out_h)*(t/" + sd + ")',fps=15",
+      'hflip,scale=' + SW + ':' + SH + ':force_original_aspect_ratio=increase,crop=' + SW + ':' + SH + ",zoompan=z='1+0.12*on/" + fr + "':d=" + fr + ':s=' + W + 'x' + H + ':fps=15'
+    ];
+    return list[i % list.length];
+  }
   const transitions = ['fade'];
   const twoStage = n > 14;
   if (twoStage) {
     inputs.length = 0;
     for (let i = 0; i < n; i++) {
       const segFile = path.join(dir, 'seg' + i + '.mp4');
-      await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-loop', '1', '-t', String(segDur), '-i', norm[i], '-vf', effects[i % effects.length] + ',format=yuv420p,setsar=1', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-threads', '2', '-an', segFile]);
+      await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-loop', '1', '-t', String(segDurs[i]), '-i', norm[i], '-vf', makeEffect(i) + ',format=yuv420p,setsar=1', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-threads', '2', '-an', segFile]);
       inputs.push('-i', segFile);
       stage(42 + Math.round(28 * (i + 1) / n), 'صناعة الفيديو والتنقلات');
     }
   }
   let filter = '';
-  for (let i = 0; i < n; i++) filter += '[' + i + ':v]' + (twoStage ? '' : effects[i % effects.length] + ',') + 'format=yuv420p,setsar=1[v' + i + '];';
+  for (let i = 0; i < n; i++) filter += '[' + i + ':v]' + (twoStage ? '' : makeEffect(i) + ',') + 'format=yuv420p,setsar=1[v' + i + '];';
   let last = 'v0';
   for (let i = 1; i < n; i++) {
-    const offset = (segDur * i - XF * i).toFixed(3);
+    const offset = (changes[i - 1] - XF / 2).toFixed(3);
     const out = i === n - 1 ? 'vout' : 'x' + i;
     filter += '[' + last + '][v' + i + ']xfade=transition=' + transitions[(i - 1) % transitions.length] + ':duration=' + XF + ':offset=' + offset + '[' + out + '];';
     last = out;
