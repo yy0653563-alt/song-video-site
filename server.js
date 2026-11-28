@@ -530,6 +530,11 @@ $('openSide').onclick = () => $('sidebar').classList.add('open');
 $('closeSide').onclick = () => $('sidebar').classList.remove('open');
 function loadSaved(){ try { return JSON.parse(localStorage.getItem('songvid_saved') || '[]'); } catch(e){ return []; } }
 function storeSaved(list){ localStorage.setItem('songvid_saved', JSON.stringify(list.slice(0, 20))); }
+function idb(){ return new Promise((res, rej) => { const r = indexedDB.open('songvid-blobs', 1); r.onupgradeneeded = () => r.result.createObjectStore('blobs'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+async function idbPut(id, blob){ const db = await idb(); return new Promise((res, rej) => { const tx = db.transaction('blobs', 'readwrite'); tx.objectStore('blobs').put(blob, id); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); }
+async function idbGet(id){ const db = await idb(); return new Promise((res, rej) => { const rq = db.transaction('blobs').objectStore('blobs').get(id); rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error); }); }
+async function idbDel(id){ try { const db = await idb(); await new Promise(res => { const tx = db.transaction('blobs', 'readwrite'); tx.objectStore('blobs').delete(id); tx.oncomplete = res; tx.onerror = res; }); } catch(e){} }
+async function savedUrl(it){ if (it.blobId) { const b = await idbGet(it.blobId); return b ? URL.createObjectURL(b) : ''; } return it.videoUrl || ''; }
 function renderSaved(){
   const list = loadSaved();
   const box = $('savedList');
@@ -538,17 +543,19 @@ function renderSaved(){
     const d = document.createElement('div'); d.className = 'saveditem';
     d.innerHTML = '<div class="t"></div><div class="row"><button class="open2">فتح</button><a class="dl2" download="song-video.mp4">⬇️ تنزيل</a><button class="del">✕</button></div>';
     d.querySelector('.t').textContent = (it.title || 'فيديو') + ' — ' + (it.theme || '') + ' — ' + (it.duration || '') + ' ثانية';
-    d.querySelector('.open2').onclick = () => { const p = $('player'); p.src = it.videoUrl; p.style.display='block'; $('dl').href = it.videoUrl; $('dl').style.display='block'; $('sidebar').classList.remove('open'); };
-    d.querySelector('.dl2').href = it.videoUrl;
-    d.querySelector('.del').onclick = () => { const l = loadSaved(); l.splice(idx, 1); storeSaved(l); renderSaved(); };
+    d.querySelector('.open2').onclick = async () => { const url = await savedUrl(it); if (!url) return; const p = $('player'); p.src = url; p.style.display='block'; $('dl').href = url; $('dl').style.display='block'; $('sidebar').classList.remove('open'); };
+    d.querySelector('.dl2').onclick = async (e) => { e.preventDefault(); const url = await savedUrl(it); if (!url) return; const a = document.createElement('a'); a.href = url; a.download = 'song-video.mp4'; a.click(); };
+    d.querySelector('.del').onclick = () => { if (it.blobId) idbDel(it.blobId); const l = loadSaved(); l.splice(idx, 1); storeSaved(l); renderSaved(); };
     box.appendChild(d);
   });
 }
 $('clearSaved').onclick = () => { storeSaved([]); renderSaved(); };
-$('saveBtn').onclick = () => {
+$('saveBtn').onclick = async () => {
   if (!current) return;
   const list = loadSaved();
-  if (!list.some(x => x.videoUrl === current.videoUrl)) list.unshift(current);
+  let entry = current;
+  if (current.blob) { const blobId = 'b' + Date.now(); await idbPut(blobId, current.blob); entry = { blobId, theme: current.theme, duration: current.duration, title: current.title }; }
+  if (!list.some(x => (x.videoUrl && x.videoUrl === entry.videoUrl) || (x.blobId && x.blobId === entry.blobId))) list.unshift(entry);
   storeSaved(list); renderSaved();
   $('status').textContent = 'حُفظ في فيديوهاتي داخل القائمة الجانبية.';
 };
@@ -566,11 +573,172 @@ $('wand').onclick = async () => {
     st.textContent='تم توسيع الوصف. اضغط اصنع الفيديو.';
   } catch(e){ st.className='err'; st.textContent=e.message || 'حدث خطأ.'; }
 };
-$('make').onclick = async () => {
-  const st = $('status'); st.className=''; st.textContent='بدء العمل…';
-  $('make').disabled = true; $('player').style.display='none'; $('dl').style.display='none'; $('saveBtn').style.display='none'; $('credits').textContent='';
-  $('barwrap').style.display='block'; $('bar').style.width='2%';
+function detectChanges(decoded, duration, n) {
+  const uniform = [];
+  for (let k = 1; k < n; k++) uniform.push(duration * k / n);
   try {
+    const sr = decoded.sampleRate;
+    const len = Math.floor(duration * sr);
+    const ch0 = decoded.getChannelData(0);
+    const ch1 = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : ch0;
+    const hop = Math.max(256, Math.round(sr * 0.0232));
+    const win = hop * 2;
+    const framesN = Math.floor(len / hop);
+    if (framesN < 100) return uniform;
+    const onset = new Float32Array(framesN);
+    let prevLog = -12;
+    for (let i = 0; i < framesN; i++) {
+      let sum = 0;
+      const start = i * hop;
+      const end = Math.min(len, start + win);
+      for (let j = start; j < end; j++) { const v = (ch0[j] + ch1[j]) / 2; sum += v * v; }
+      const e = Math.sqrt(sum / Math.max(1, end - start));
+      const lg = Math.log(e + 1e-6);
+      onset[i] = Math.max(0, lg - prevLog);
+      prevLog = lg;
+    }
+    const peaks = [];
+    for (let i = 2; i < framesN - 2; i++) {
+      const v = onset[i];
+      if (v > 0.25 && v >= onset[i - 1] && v >= onset[i + 1] && v >= onset[i - 2] && v >= onset[i + 2]) peaks.push({ t: i * hop / sr, s: v });
+    }
+    if (peaks.length < n) return uniform;
+    const interval = duration / n;
+    const winSec = Math.min(1.6, interval * 0.45);
+    const changes = [];
+    let prev = 0;
+    for (let k = 1; k < n; k++) {
+      const target = duration * k / n;
+      let best = null;
+      for (const p of peaks) {
+        if (Math.abs(p.t - target) <= winSec && p.t > prev + 1.2 && p.t < duration - 1) { if (!best || p.s > best.s) best = p; }
+      }
+      const c = best ? best.t : target;
+      changes.push(c);
+      prev = c;
+    }
+    return changes;
+  } catch (e) { return uniform; }
+}
+function trimBuffer(decoded, duration) {
+  const sr = decoded.sampleRate;
+  const len = Math.floor(duration * sr);
+  const out = new AudioBuffer({ length: len, numberOfChannels: decoded.numberOfChannels, sampleRate: sr });
+  for (let c = 0; c < decoded.numberOfChannels; c++) out.copyToChannel(decoded.getChannelData(c).subarray(0, len), c);
+  return out;
+}
+function drawCover(ctx, bmp, W, H, zoom, ox, oy, flip) {
+  const base = Math.max(W / bmp.width, H / bmp.height) * zoom;
+  const w = bmp.width * base, h = bmp.height * base;
+  const x = (W - w) / 2 + ox * (w - W) / 2;
+  const y = (H - h) / 2 + oy * (h - H) / 2;
+  ctx.save();
+  if (flip) { ctx.translate(W, 0); ctx.scale(-1, 1); ctx.drawImage(bmp, W - x - w, y, w, h); }
+  else ctx.drawImage(bmp, x, y, w, h);
+  ctx.restore();
+}
+function drawSegment(ctx, bmp, i, local, W, H) {
+  const e = i % 8;
+  if (e === 0) drawCover(ctx, bmp, W, H, 1 + 0.14 * local, 0, 0, false);
+  else if (e === 1) drawCover(ctx, bmp, W, H, 1.14 - 0.14 * local, 0, 0, false);
+  else if (e === 2) drawCover(ctx, bmp, W, H, 1.25, -1 + 2 * local, 0, false);
+  else if (e === 3) drawCover(ctx, bmp, W, H, 1.25, 1 - 2 * local, 0, false);
+  else if (e === 4) drawCover(ctx, bmp, W, H, 1.25, 0, -1 + 2 * local, false);
+  else if (e === 5) drawCover(ctx, bmp, W, H, 1.25, 0, 1 - 2 * local, false);
+  else if (e === 6) drawCover(ctx, bmp, W, H, 1.25, -1 + 2 * local, -1 + 2 * local, false);
+  else drawCover(ctx, bmp, W, H, 1 + 0.12 * local, 0, 0, true);
+}
+function drawFrame(ctx, bitmaps, changes, t, duration, W, H) {
+  let i = 0;
+  while (i < changes.length && t >= changes[i]) i++;
+  const segStart = i === 0 ? 0 : changes[i - 1];
+  const segEnd = i < changes.length ? changes[i] : duration;
+  const local = Math.min(1, Math.max(0, (t - segStart) / Math.max(0.1, segEnd - segStart)));
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  if (i > 0 && t < segStart + 0.4) {
+    const prevStart = i - 1 === 0 ? 0 : changes[i - 2];
+    const pl = Math.min(1, Math.max(0, (t - prevStart) / Math.max(0.1, segStart - prevStart)));
+    drawSegment(ctx, bitmaps[i - 1], i - 1, pl, W, H);
+    ctx.globalAlpha = (t - (segStart - 0.4)) / 0.8;
+    drawSegment(ctx, bitmaps[i], i, local, W, H);
+    ctx.globalAlpha = 1;
+  } else if (i < changes.length && t > segEnd - 0.4) {
+    drawSegment(ctx, bitmaps[i], i, local, W, H);
+    const nextEnd = i + 1 < changes.length ? changes[i + 1] : duration;
+    const nl = Math.min(1, Math.max(0, (t - segEnd) / Math.max(0.1, nextEnd - segEnd)));
+    ctx.globalAlpha = (t - (segEnd - 0.4)) / 0.8;
+    drawSegment(ctx, bitmaps[i + 1], i + 1, nl, W, H);
+    ctx.globalAlpha = 1;
+  } else {
+    drawSegment(ctx, bitmaps[i], i, local, W, H);
+  }
+}
+async function browserRender(st) {
+  const setBar = (pct, label) => { $('bar').style.width = pct + '%'; st.textContent = label + ' — ' + pct + '%'; };
+  let audioBuf;
+  const file = $('file').files[0];
+  if (file) audioBuf = await file.arrayBuffer();
+  else if ($('url').value.trim()) {
+    setBar(5, 'جلب الأغنية');
+    const r = await fetch('/api/audio-proxy?url=' + encodeURIComponent($('url').value.trim()));
+    if (!r.ok) throw new Error('proxy');
+    audioBuf = await r.arrayBuffer();
+  } else throw new Error('اختر ملف أغنية أو ضع رابط MP3.');
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ac = new AC();
+  const decoded = await ac.decodeAudioData(audioBuf.slice(0));
+  const maxSeconds = Number($('maxSeconds').value) || 240;
+  const duration = Math.min(decoded.duration, Math.max(10, Math.min(maxSeconds, 240)));
+  if (duration < 3) throw new Error('short');
+  const count = Math.max(6, Math.min(20, Math.round(duration / 4)));
+  setBar(12, 'اختيار صور تحاكي الأغنية');
+  const pr = await fetch('/api/prepare', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ text:$('text').value, mood:$('mood').value, queries: wandQueries, imageSource:$('imageSource').value, count }) });
+  const pj = JSON.parse(await pr.text());
+  if (!pr.ok) throw new Error(pj.error || 'prepare');
+  const bitmaps = [];
+  for (let i = 0; i < pj.images.length; i++) {
+    try { const b = await (await fetch(pj.images[i].src)).blob(); bitmaps.push(await createImageBitmap(b)); } catch (e) {}
+    setBar(15 + Math.round(20 * (i + 1) / pj.images.length), 'تجهيز الصور');
+  }
+  if (bitmaps.length < 3) throw new Error('images');
+  const changes = detectChanges(decoded, duration, bitmaps.length);
+  const size = $('quality').value === '720' ? [720, 1280] : [480, 854];
+  const W = size[0], H = size[1];
+  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  const mb = await import('https://cdn.jsdelivr.net/npm/mediabunny@1/+esm');
+  const output = new mb.Output({ format: new mb.Mp4OutputFormat(), target: new mb.BufferTarget() });
+  const videoCodec = await mb.getFirstEncodableVideoCodec(output.format.getSupportedVideoCodecs(), { width: W, height: H });
+  if (!videoCodec) throw new Error('codec');
+  const videoSource = new mb.CanvasSource(canvas, { codec: videoCodec, quality: new mb.Quality('high') });
+  output.addVideoTrack(videoSource, { frameRate: 15 });
+  const audioCodec = await mb.getFirstEncodableAudioCodec(output.format.getSupportedAudioCodecs(), { numberOfChannels: decoded.numberOfChannels, sampleRate: decoded.sampleRate });
+  if (!audioCodec) throw new Error('acodec');
+  const audioSource = new mb.AudioBufferSource({ codec: audioCodec, quality: new mb.Quality('high') });
+  output.addAudioTrack(audioSource);
+  await output.start();
+  const totalFrames = Math.floor(duration * 15);
+  for (let f = 0; f < totalFrames; f++) {
+    const t = f / 15;
+    drawFrame(ctx, bitmaps, changes, t, duration, W, H);
+    await videoSource.add(t, 1 / 15);
+    if (f % 15 === 0) { setBar(40 + Math.round(50 * f / totalFrames), 'صناعة الفيديو في هاتفك'); await new Promise(r => setTimeout(r, 0)); }
+  }
+  await audioSource.add(trimBuffer(decoded, duration));
+  setBar(95, 'إنهاء الفيديو');
+  await output.finalize();
+  const blob = new Blob([output.target.buffer], { type: 'video/mp4' });
+  const url = URL.createObjectURL(blob);
+  const p = $('player'); p.src = url; p.style.display='block';
+  const dl = $('dl'); dl.href = url; dl.style.display='block';
+  current = { blob, theme: pj.theme, duration: Math.round(duration), title: $('text').value.slice(0, 40) };
+  $('saveBtn').style.display='block';
+  $('bar').style.width='100%';
+  st.textContent = 'تم في هاتفك. نوع الصور: ' + pj.theme + '، مدة الفيديو: ' + Math.round(duration) + ' ثانية.';
+  $('credits').textContent = 'مصادر الصور: ' + pj.images.map(c => (c.title || 'صورة') + (c.creator ? ' — ' + c.creator : '') + (c.license ? ' (' + c.license.trim() + ')' : '')).join(' | ');
+  return true;
+}
+async function serverRender(st) {
     let r;
     const file = $('file').files[0];
     const qs = '?text=' + encodeURIComponent($('text').value) + '&mood=' + encodeURIComponent($('mood').value) + '&quality=' + $('quality').value + '&maxSeconds=' + $('maxSeconds').value + '&imageSource=' + $('imageSource').value + '&queries=' + encodeURIComponent(JSON.stringify(wandQueries));
@@ -611,6 +779,15 @@ $('make').onclick = async () => {
       }
       if (job.status === 'error') throw new Error(job.error || 'فشل إنشاء الفيديو.');
     }
+}
+$('make').onclick = async () => {
+  const st = $('status'); st.className=''; st.textContent='بدء العمل…';
+  $('make').disabled = true; $('player').style.display='none'; $('dl').style.display='none'; $('saveBtn').style.display='none'; $('credits').textContent='';
+  $('barwrap').style.display='block'; $('bar').style.width='2%';
+  try {
+    let done = false;
+    if (window.VideoEncoder) { try { done = await browserRender(st); } catch (e) { done = false; } }
+    if (!done) await serverRender(st);
   } catch(e){ st.className='err'; st.textContent=e.message || 'حدث خطأ.'; }
   $('make').disabled = false;
 };
@@ -674,6 +851,35 @@ const server = http.createServer(async (req, res) => {
       const jobId = startJob(audioFile, u.searchParams.get('text'), u.searchParams.get('mood'), u.searchParams.get('quality'), Number(u.searchParams.get('maxSeconds')), given, u.searchParams.get('imageSource'));
       sendJSON(res, 200, { jobId });
       return;
+    }
+    if (req.method === 'POST' && u.pathname === '/api/prepare') {
+      const data = await readJSON(req);
+      const theme = classify(data.text, data.mood);
+      const queries = buildQueries(data.text, data.mood, data.queries);
+      const count = Math.max(6, Math.min(20, Number(data.count) || 8));
+      let images = [];
+      if (data.imageSource === 'ai') images = await generateImagesAgnes(queries, count, null);
+      if (data.imageSource === 'ai' && images.length >= 3 && images.length < count) { const base = images.slice(); while (images.length < count) images.push(base[images.length % base.length]); }
+      if (images.length < 3) images = await searchImages(queries, count);
+      if (images.length < 3) { sendJSON(res, 400, { error: 'لم أجد صورًا مناسبة. جرّب وصفًا آخر.' }); return; }
+      sendJSON(res, 200, { theme: THEMES[theme].ar, images: images.map(im => ({ src: im.b64 ? 'data:image/png;base64,' + im.b64 : '/api/img?u=' + encodeURIComponent(im.url), title: im.title || '', creator: im.creator || '', license: im.license || '' })) });
+      return;
+    }
+    if (req.method === 'GET' && u.pathname === '/api/img') {
+      const target = new URL(u.searchParams.get('u') || '');
+      const r = await fetchFollow(target, { 'User-Agent': 'SongVideoSite/1.0 (Arabic song-to-video site; contact via GitHub yy0653563-alt)', 'Accept': 'image/*' });
+      const buf = await readBody(r, 15 * 1024 * 1024);
+      if (r.statusCode !== 200) { sendJSON(res, 502, { error: 'تعذّر جلب الصورة.' }); return; }
+      res.writeHead(200, { 'Content-Type': r.headers['content-type'] || 'image/jpeg', 'Content-Length': buf.length, 'Cache-Control': 'public, max-age=86400' });
+      res.end(buf); return;
+    }
+    if (req.method === 'GET' && u.pathname === '/api/audio-proxy') {
+      const target = new URL(u.searchParams.get('url') || '');
+      const r = await fetchFollow(target, { 'User-Agent': 'SongVideoSite/1.0 (Arabic song-to-video site; contact via GitHub yy0653563-alt)', 'Accept': '*/*' });
+      const buf = await readBody(r, MAX_AUDIO_BYTES);
+      if (r.statusCode !== 200) { sendJSON(res, 502, { error: 'تعذّر جلب الأغنية.' }); return; }
+      res.writeHead(200, { 'Content-Type': r.headers['content-type'] || 'audio/mpeg', 'Content-Length': buf.length });
+      res.end(buf); return;
     }
     sendJSON(res, 404, { error: 'غير موجود.' });
   } catch (e) {
