@@ -245,6 +245,34 @@ async function searchImages(queries, count) {
 }
 
 const jobs = new Map();
+const preparedSets = new Map();
+const CRC_TABLE = (() => { const t = new Int32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c; } return t; })();
+function crc32(buf) { let c = 0xFFFFFFFF; for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function zipStore(files) {
+  const chunks = []; const central = []; let offset = 0;
+  for (const f of files) {
+    const name = Buffer.from(f.name, 'utf8');
+    const crc = crc32(f.data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8); local.writeUInt16LE(0, 10); local.writeUInt16LE(0x21, 12);
+    local.writeUInt32LE(crc, 14); local.writeUInt32LE(f.data.length, 18); local.writeUInt32LE(f.data.length, 22);
+    local.writeUInt16LE(name.length, 26); local.writeUInt16LE(0, 28);
+    chunks.push(local, name, f.data);
+    const cen = Buffer.alloc(46);
+    cen.writeUInt32LE(0x02014b50, 0); cen.writeUInt16LE(20, 4); cen.writeUInt16LE(20, 6); cen.writeUInt16LE(0x0800, 8);
+    cen.writeUInt16LE(0, 10); cen.writeUInt16LE(0, 12); cen.writeUInt16LE(0x21, 14);
+    cen.writeUInt32LE(crc, 16); cen.writeUInt32LE(f.data.length, 20); cen.writeUInt32LE(f.data.length, 24);
+    cen.writeUInt16LE(name.length, 28); cen.writeUInt32LE(offset, 42);
+    central.push(cen, name);
+    offset += 30 + name.length + f.data.length;
+  }
+  const cenSize = central.reduce((a, b) => a + b.length, 0);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(cenSize, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...chunks, ...central, end]);
+}
 function runFfmpegProgress(args, totalSeconds, onProgress) {
   return new Promise((resolve, reject) => {
     const p = spawn(FFMPEG, args);
@@ -344,7 +372,7 @@ async function detectChangePoints(audioFile, duration, n, dir) {
     return changes;
   } catch (e) { return uniform; }
 }
-async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueries, onStage, imageSource) {
+async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueries, onStage, imageSource, givenImages) {
   const stage = (pct, label) => { if (onStage) onStage(pct, label); };
   const theme = classify(text, mood);
   const queries = buildQueries(text, mood, givenQueries);
@@ -352,12 +380,17 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
   let duration = await probeDuration(audioFile);
   if (!duration || duration < 3) throw new Error('تعذّرت قراءة مدة الصوت.');
   duration = Math.min(duration, Math.max(10, Math.min(maxSeconds || MAX_SECONDS, MAX_SECONDS)));
-  const imageCount = Math.max(6, Math.min(20, Math.round(duration / 4)));
-  stage(12, imageSource === 'ai' ? 'توليد صور بمولدنا' : 'اختيار صور تحاكي الأغنية');
+  const imageCount = Math.max(6, Math.min(duration <= 75 ? 14 : 20, Math.round(duration / 4)));
   let images = [];
-  if (imageSource === 'ai') images = await generateImagesAgnes(queries, imageCount, stage);
-  if (imageSource === 'ai' && images.length >= 3 && images.length < imageCount) { const base = images.slice(); while (images.length < imageCount) images.push(base[images.length % base.length]); }
-  if (images.length < 3) images = await searchImages(queries, imageCount);
+  if (givenImages && givenImages.length >= 3) {
+    stage(12, 'استخدام الصور الجاهزة');
+    images = givenImages.slice(0, 20);
+  } else {
+    stage(12, imageSource === 'ai' ? 'توليد صور بمولدنا' : 'اختيار صور تحاكي الأغنية');
+    if (imageSource === 'ai') images = await generateImagesAgnes(queries, imageCount, stage);
+    if (imageSource === 'ai' && images.length >= 3 && images.length < imageCount) { const base = images.slice(); while (images.length < imageCount) images.push(base[images.length % base.length]); }
+    if (images.length < 3) images = await searchImages(queries, imageCount);
+  }
   if (images.length < 3) throw new Error('لم أجد صورًا مناسبة. جرّب وصفًا آخر.');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'songvid-'));
   const size = quality === '720' ? [720, 1280] : [480, 854];
@@ -391,21 +424,21 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
     const end = i === n - 1 ? duration : changes[i] + XF / 2;
     segDurs.push(Math.max(1, end - start));
   }
-  const SW = Math.round(W * 1.5 / 2) * 2, SH = Math.round(H * 1.5 / 2) * 2;
+  const SW = Math.round(W * 1.3 / 2) * 2, SH = Math.round(H * 1.3 / 2) * 2;
   const inputs = [];
   for (let i = 0; i < n; i++) inputs.push('-loop', '1', '-t', String(segDurs[i]), '-i', norm[i]);
   function makeEffect(i) {
     const sd = segDurs[i];
-    const fr = Math.max(10, Math.round(sd * 15));
+    const fr = Math.max(10, Math.round(sd * 12));
     const list = [
-      'scale=' + SW + ':' + SH + ':force_original_aspect_ratio=increase,crop=' + SW + ':' + SH + ",zoompan=z='1+0.14*on/" + fr + "':d=" + fr + ':s=' + W + 'x' + H + ':fps=15',
-      'scale=' + SW + ':' + SH + ':force_original_aspect_ratio=increase,crop=' + SW + ':' + SH + ",zoompan=z='1.14-0.14*on/" + fr + "':d=" + fr + ':s=' + W + 'x' + H + ':fps=15',
-      'scale=' + Math.round(W * 1.25) + ':' + H + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)*(t/" + sd + ")':y='(in_h-out_h)/2',fps=15",
-      'scale=' + Math.round(W * 1.25) + ':' + H + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)*(1-t/" + sd + ")':y='(in_h-out_h)/2',fps=15",
-      'scale=' + W + ':' + Math.round(H * 1.25) + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)/2':y='(in_h-out_h)*(t/" + sd + ")',fps=15",
-      'scale=' + W + ':' + Math.round(H * 1.25) + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)/2':y='(in_h-out_h)*(1-t/" + sd + ")',fps=15",
-      'scale=' + Math.round(W * 1.25) + ':' + Math.round(H * 1.25) + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)*(t/" + sd + ")':y='(in_h-out_h)*(t/" + sd + ")',fps=15",
-      'hflip,scale=' + SW + ':' + SH + ':force_original_aspect_ratio=increase,crop=' + SW + ':' + SH + ",zoompan=z='1+0.12*on/" + fr + "':d=" + fr + ':s=' + W + 'x' + H + ':fps=15'
+      'scale=' + SW + ':' + SH + ':force_original_aspect_ratio=increase,crop=' + SW + ':' + SH + ",zoompan=z='1+0.14*on/" + fr + "':d=" + fr + ':s=' + W + 'x' + H + ':fps=12',
+      'scale=' + SW + ':' + SH + ':force_original_aspect_ratio=increase,crop=' + SW + ':' + SH + ",zoompan=z='1.14-0.14*on/" + fr + "':d=" + fr + ':s=' + W + 'x' + H + ':fps=12',
+      'scale=' + Math.round(W * 1.25) + ':' + H + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)*(t/" + sd + ")':y='(in_h-out_h)/2',fps=12",
+      'scale=' + Math.round(W * 1.25) + ':' + H + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)*(1-t/" + sd + ")':y='(in_h-out_h)/2',fps=12",
+      'scale=' + W + ':' + Math.round(H * 1.25) + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)/2':y='(in_h-out_h)*(t/" + sd + ")',fps=12",
+      'scale=' + W + ':' + Math.round(H * 1.25) + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)/2':y='(in_h-out_h)*(1-t/" + sd + ")',fps=12",
+      'scale=' + Math.round(W * 1.25) + ':' + Math.round(H * 1.25) + ':force_original_aspect_ratio=increase,crop=' + W + ':' + H + ":x='(in_w-out_w)*(t/" + sd + ")':y='(in_h-out_h)*(t/" + sd + ")',fps=12",
+      'hflip,scale=' + SW + ':' + SH + ':force_original_aspect_ratio=increase,crop=' + SW + ':' + SH + ",zoompan=z='1+0.12*on/" + fr + "':d=" + fr + ':s=' + W + 'x' + H + ':fps=12'
     ];
     return list[i % list.length];
   }
@@ -439,11 +472,11 @@ async function buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueri
   stage(100, 'اكتمل الفيديو');
   return { id, theme: THEMES[theme].ar, credits, duration: Math.round(duration) };
 }
-function startJob(audioFile, text, mood, quality, maxSeconds, givenQueries, imageSource) {
+function startJob(audioFile, text, mood, quality, maxSeconds, givenQueries, imageSource, givenImages) {
   const jobId = crypto.randomBytes(8).toString('hex');
   const job = { id: jobId, status: 'working', progress: 2, stage: 'بدء العمل', started: Date.now() };
   jobs.set(jobId, job);
-  buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueries, (pct, label) => { job.progress = pct; job.stage = label; }, imageSource)
+  buildVideo(audioFile, text, mood, quality, maxSeconds, givenQueries, (pct, label) => { job.progress = pct; job.stage = label; }, imageSource, givenImages)
     .then(out => { job.status = 'done'; job.progress = 100; job.stage = 'اكتمل الفيديو'; job.videoUrl = '/api/video?id=' + out.id; job.theme = out.theme; job.credits = out.credits; job.duration = out.duration; })
     .catch(e => { job.status = 'error'; job.error = e.message || 'حدث خطأ.'; });
   return jobId;
@@ -483,6 +516,10 @@ video{width:100%;margin-top:14px;border-radius:14px;display:none}
 a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:center;padding:13px;border-radius:12px;text-decoration:none}
 .savebtn{display:none;background:#334155}
 .credits{font-size:13px;color:#9fb2d8;line-height:1.8;margin-top:10px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.grid figure{margin:0}
+.grid img{width:100%;height:110px;object-fit:cover;border-radius:10px;display:block;background:#0b1220}
+.grid a{display:block;text-align:center;margin-top:4px;color:#7dd3fc;font-size:13px;text-decoration:none}
 </style>
 </head>
 <body>
@@ -518,7 +555,10 @@ a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:cente
 <button id="wand" class="wand">🪄 عصا الذكاء: وسّع الوصف</button>
 <label>مصدر الصور</label>
 <select id="imageSource"><option value="web" selected>صور من الويب</option><option value="ai">توليد صور بمولدنا Agnes</option></select>
-<button id="make">اصنع الفيديو</button>
+<button id="prepareBtn" class="wand" style="width:100%">١) جهّز الصور</button>
+<div id="imgGrid" style="display:none;margin-top:12px"></div>
+<a id="zipDl" class="dl" style="background:#334155">⬇️ تنزيل كل الصور (ZIP)</a>
+<button id="make">٢) اصنع الفيديو</button>
 <div class="barwrap" id="barwrap"><div class="bar" id="bar"></div></div>
 <div id="status"></div>
 <video id="player" controls playsinline></video>
@@ -530,8 +570,63 @@ a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:cente
 const $ = id => document.getElementById(id);
 let wandQueries = null;
 let current = null;
+let prepared = null;
+let decodedCache = null;
+let mbPromise = null;
+function loadMb(){ if (!mbPromise) mbPromise = import('https://cdn.jsdelivr.net/npm/mediabunny@1/+esm'); return mbPromise; }
+function resetPrepared(){ prepared = null; $('imgGrid').style.display='none'; $('imgGrid').innerHTML=''; $('zipDl').style.display='none'; }
+async function getDecoded(){
+  if (decodedCache) return decodedCache;
+  let audioBuf;
+  const file = $('file').files[0];
+  if (file) audioBuf = await file.arrayBuffer();
+  else if ($('url').value.trim()) {
+    const r = await fetch('/api/audio-proxy?url=' + encodeURIComponent($('url').value.trim()));
+    if (!r.ok) throw new Error('تعذّر جلب الأغنية من الرابط.');
+    audioBuf = await r.arrayBuffer();
+  } else throw new Error('اختر ملف أغنية أو ضع رابط MP3.');
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ac = new AC();
+  const decoded = await ac.decodeAudioData(audioBuf.slice(0));
+  decodedCache = decoded;
+  return decoded;
+}
+async function prepareImages(){
+  const st = $('status');
+  $('barwrap').style.display='block';
+  const t0 = Date.now();
+  const tick = setInterval(() => { st.textContent = 'اختيار صور تحاكي الأغنية — مرّ ' + Math.round((Date.now() - t0) / 1000) + ' ثانية'; }, 1000);
+  st.textContent = 'قراءة الأغنية…';
+  try {
+    const decoded = await getDecoded();
+    const maxSeconds = Number($('maxSeconds').value) || 240;
+    const duration = Math.min(decoded.duration, Math.max(10, Math.min(maxSeconds, 240)));
+    if (duration < 3) throw new Error('المقطع قصير جدًا.');
+    const count = Math.max(6, Math.min(duration <= 75 ? 14 : 20, Math.round(duration / 4)));
+    $('bar').style.width = '10%';
+    const pr = await fetch('/api/prepare', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ text:$('text').value, mood:$('mood').value, queries: wandQueries, imageSource:$('imageSource').value, count }) });
+    const pj = JSON.parse(await pr.text());
+    if (!pr.ok) throw new Error(pj.error || 'تعذّر تجهيز الصور.');
+    clearInterval(tick);
+    prepared = { preparedId: pj.preparedId, theme: pj.theme, images: pj.images, bitmaps: [], duration };
+    const grid = $('imgGrid');
+    grid.innerHTML = '<div class="grid">' + pj.images.map((im, i) => '<figure><img src="' + im.src + '" alt=""><a href="' + im.src + '" download="image' + (i + 1) + '.jpg">⬇️ صورة ' + (i + 1) + '</a></figure>').join('') + '</div>';
+    grid.style.display = 'block';
+    const zd = $('zipDl'); zd.href = '/api/zip?id=' + pj.preparedId; zd.style.display = 'block';
+    loadMb().catch(() => {});
+    for (let i = 0; i < pj.images.length; i++) {
+      try { const b = await (await fetch(pj.images[i].src)).blob(); prepared.bitmaps.push(await createImageBitmap(b)); } catch (e) {}
+      $('bar').style.width = (15 + Math.round(80 * (i + 1) / pj.images.length)) + '%';
+      st.textContent = 'تحميل الصور على هاتفك: ' + (i + 1) + ' من ' + pj.images.length;
+    }
+    $('bar').style.width = '100%';
+    st.textContent = 'الصور جاهزة (' + pj.images.length + ' صورة، نوعها: ' + pj.theme + '). نزّلها إن أردت، أو اضغط «اصنع الفيديو».';
+    return prepared;
+  } catch (e) { clearInterval(tick); throw e; }
+}
 function fmtDur(s){ if (!isFinite(s)) return ''; const m = Math.floor(s / 60); const ss = Math.round(s % 60); return m + ':' + String(ss).padStart(2, '0'); }
 $('file').onchange = () => {
+  decodedCache = null; resetPrepared();
   const f = $('file').files[0];
   const p = $('preview');
   if (!f) { p.style.display = 'none'; $('fileInfo').textContent = ''; return; }
@@ -541,6 +636,7 @@ $('file').onchange = () => {
   p.onloadedmetadata = () => { $('fileInfo').textContent = 'المقطع: ' + f.name + ' — الحجم: ' + (f.size / 1048576).toFixed(1) + ' MB — المدة: ' + fmtDur(p.duration) + ' — اسمعه للتأكد قبل الصناعة.'; };
 };
 $('url').onchange = () => {
+  decodedCache = null; resetPrepared();
   const v = $('url').value.trim();
   const p = $('preview');
   if (!v) return;
@@ -696,55 +792,37 @@ function drawFrame(ctx, bitmaps, changes, t, duration, W, H) {
   }
 }
 async function browserRender(st) {
-  const setBar = (pct, label) => { $('bar').style.width = pct + '%'; st.textContent = label + ' — ' + pct + '%'; };
-  let audioBuf;
-  const file = $('file').files[0];
-  if (file) audioBuf = await file.arrayBuffer();
-  else if ($('url').value.trim()) {
-    setBar(5, 'جلب الأغنية');
-    const r = await fetch('/api/audio-proxy?url=' + encodeURIComponent($('url').value.trim()));
-    if (!r.ok) throw new Error('proxy');
-    audioBuf = await r.arrayBuffer();
-  } else throw new Error('اختر ملف أغنية أو ضع رابط MP3.');
-  const AC = window.AudioContext || window.webkitAudioContext;
-  const ac = new AC();
-  const decoded = await ac.decodeAudioData(audioBuf.slice(0));
-  const maxSeconds = Number($('maxSeconds').value) || 240;
-  const duration = Math.min(decoded.duration, Math.max(10, Math.min(maxSeconds, 240)));
-  if (duration < 3) throw new Error('short');
-  const count = Math.max(6, Math.min(20, Math.round(duration / 4)));
-  setBar(12, 'اختيار صور تحاكي الأغنية');
-  const pr = await fetch('/api/prepare', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ text:$('text').value, mood:$('mood').value, queries: wandQueries, imageSource:$('imageSource').value, count }) });
-  const pj = JSON.parse(await pr.text());
-  if (!pr.ok) throw new Error(pj.error || 'prepare');
-  const bitmaps = [];
-  for (let i = 0; i < pj.images.length; i++) {
-    try { const b = await (await fetch(pj.images[i].src)).blob(); bitmaps.push(await createImageBitmap(b)); } catch (e) {}
-    setBar(15 + Math.round(20 * (i + 1) / pj.images.length), 'تجهيز الصور');
-  }
+  const t0 = Date.now();
+  const setBar = (pct, label) => { $('bar').style.width = pct + '%'; st.textContent = label + ' — ' + pct + '% — مرّ ' + Math.round((Date.now() - t0) / 1000) + ' ثانية'; };
+  if (!prepared) await prepareImages();
+  const decoded = await getDecoded();
+  const duration = prepared.duration;
+  const bitmaps = prepared.bitmaps;
   if (bitmaps.length < 3) throw new Error('images');
+  const pj = prepared;
   const changes = detectChanges(decoded, duration, bitmaps.length);
   const size = $('quality').value === '720' ? [720, 1280] : [480, 854];
   const W = size[0], H = size[1];
   const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
   const ctx = canvas.getContext('2d');
-  const mb = await import('https://cdn.jsdelivr.net/npm/mediabunny@1/+esm');
+  setBar(5, 'تجهيز أداة الصناعة');
+  const mb = await loadMb();
   const output = new mb.Output({ format: new mb.Mp4OutputFormat(), target: new mb.BufferTarget() });
   const videoCodec = await mb.getFirstEncodableVideoCodec(output.format.getSupportedVideoCodecs(), { width: W, height: H });
   if (!videoCodec) throw new Error('codec');
   const videoSource = new mb.CanvasSource(canvas, { codec: videoCodec, quality: new mb.Quality('high') });
-  output.addVideoTrack(videoSource, { frameRate: 15 });
+  output.addVideoTrack(videoSource, { frameRate: 12 });
   const audioCodec = await mb.getFirstEncodableAudioCodec(output.format.getSupportedAudioCodecs(), { numberOfChannels: decoded.numberOfChannels, sampleRate: decoded.sampleRate });
   if (!audioCodec) throw new Error('acodec');
   const audioSource = new mb.AudioBufferSource({ codec: audioCodec, quality: new mb.Quality('high') });
   output.addAudioTrack(audioSource);
   await output.start();
-  const totalFrames = Math.floor(duration * 15);
+  const totalFrames = Math.floor(duration * 12);
   for (let f = 0; f < totalFrames; f++) {
-    const t = f / 15;
+    const t = f / 12;
     drawFrame(ctx, bitmaps, changes, t, duration, W, H);
-    await videoSource.add(t, 1 / 15);
-    if (f % 15 === 0) { setBar(40 + Math.round(50 * f / totalFrames), 'صناعة الفيديو في هاتفك'); await new Promise(r => setTimeout(r, 0)); }
+    await videoSource.add(t, 1 / 12);
+    if (f % 6 === 0) { setBar(10 + Math.round(82 * f / totalFrames), 'صناعة الفيديو في هاتفك'); await new Promise(r => setTimeout(r, 0)); }
   }
   await audioSource.add(trimBuffer(decoded, duration));
   setBar(95, 'إنهاء الفيديو');
@@ -763,11 +841,11 @@ async function browserRender(st) {
 async function serverRender(st) {
     let r;
     const file = $('file').files[0];
-    const qs = '?text=' + encodeURIComponent($('text').value) + '&mood=' + encodeURIComponent($('mood').value) + '&quality=' + $('quality').value + '&maxSeconds=' + $('maxSeconds').value + '&imageSource=' + $('imageSource').value + '&queries=' + encodeURIComponent(JSON.stringify(wandQueries));
+    const qs = '?text=' + encodeURIComponent($('text').value) + '&mood=' + encodeURIComponent($('mood').value) + '&quality=' + $('quality').value + '&maxSeconds=' + $('maxSeconds').value + '&imageSource=' + $('imageSource').value + '&queries=' + encodeURIComponent(JSON.stringify(wandQueries)) + (prepared ? '&preparedId=' + prepared.preparedId : '');
     if (file) {
       r = await fetch('/api/make-file' + qs, { method:'POST', headers:{'Content-Type': file.type || 'audio/mpeg'}, body: file });
     } else if ($('url').value.trim()) {
-      r = await fetch('/api/make-url', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ url:$('url').value.trim(), text:$('text').value, mood:$('mood').value, quality:$('quality').value, maxSeconds:Number($('maxSeconds').value), queries: wandQueries, imageSource: $('imageSource').value }) });
+      r = await fetch('/api/make-url', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ url:$('url').value.trim(), text:$('text').value, mood:$('mood').value, quality:$('quality').value, maxSeconds:Number($('maxSeconds').value), queries: wandQueries, imageSource: $('imageSource').value, preparedId: prepared ? prepared.preparedId : null }) });
     } else { throw new Error('اختر ملف أغنية أو ضع رابط MP3.'); }
     let j = {};
     try { j = JSON.parse(await r.text()); } catch (e) { throw new Error('انقطع الاتصال بالخادم. جرّب مرة ثانية.'); }
@@ -802,17 +880,26 @@ async function serverRender(st) {
       if (job.status === 'error') throw new Error(job.error || 'فشل إنشاء الفيديو.');
     }
 }
+$('prepareBtn').onclick = async () => {
+  const st = $('status'); st.className='';
+  $('prepareBtn').disabled = true; $('make').disabled = true;
+  try { await prepareImages(); } catch(e){ st.className='err'; st.textContent=e.message || 'حدث خطأ.'; }
+  $('prepareBtn').disabled = false; $('make').disabled = false;
+};
 $('make').onclick = async () => {
   const st = $('status'); st.className=''; st.textContent='بدء العمل…';
-  $('make').disabled = true; $('player').style.display='none'; $('dl').style.display='none'; $('saveBtn').style.display='none'; $('credits').textContent='';
+  $('make').disabled = true; $('prepareBtn').disabled = true; $('player').style.display='none'; $('dl').style.display='none'; $('saveBtn').style.display='none'; $('credits').textContent='';
   $('barwrap').style.display='block'; $('bar').style.width='2%';
   try {
+    if (!prepared) await prepareImages();
     let done = false;
-    if ($('renderMode').value === 'phone' && window.VideoEncoder) { try { done = await browserRender(st); } catch (e) { done = false; } }
+    if ($('renderMode').value === 'phone' && window.VideoEncoder) { try { done = await browserRender(st); } catch (e) { done = false; st.textContent = 'تعذّرت الصناعة على الهاتف، أكمل على السيرفر…'; } }
     if (!done) await serverRender(st);
   } catch(e){ st.className='err'; st.textContent=e.message || 'حدث خطأ.'; }
-  $('make').disabled = false;
+  $('make').disabled = false; $('prepareBtn').disabled = false;
 };
+['text','mood','imageSource','maxSeconds'].forEach(id => { $(id).addEventListener('change', resetPrepared); });
+$('text').addEventListener('input', resetPrepared);
 </script>
 </body>
 </html>`;
@@ -859,7 +946,8 @@ const server = http.createServer(async (req, res) => {
       if (!data.url) { sendJSON(res, 400, { error: 'ضع رابط الأغنية.' }); return; }
       const audioFile = path.join(os.tmpdir(), 'songaudio-' + crypto.randomBytes(6).toString('hex') + '.bin');
       await downloadToFile(new URL(data.url.trim()), audioFile, MAX_AUDIO_BYTES);
-      const jobId = startJob(audioFile, data.text, data.mood, data.quality, data.maxSeconds, data.queries, data.imageSource);
+      const setU = data.preparedId ? preparedSets.get(data.preparedId) : null;
+      const jobId = startJob(audioFile, data.text, data.mood, data.quality, data.maxSeconds, data.queries, data.imageSource, setU ? setU.images : null);
       sendJSON(res, 200, { jobId });
       return;
     }
@@ -870,7 +958,8 @@ const server = http.createServer(async (req, res) => {
       fs.writeFileSync(audioFile, buf);
       let given = null;
       try { given = JSON.parse(u.searchParams.get('queries') || 'null'); } catch (e) {}
-      const jobId = startJob(audioFile, u.searchParams.get('text'), u.searchParams.get('mood'), u.searchParams.get('quality'), Number(u.searchParams.get('maxSeconds')), given, u.searchParams.get('imageSource'));
+      const setF = u.searchParams.get('preparedId') ? preparedSets.get(u.searchParams.get('preparedId')) : null;
+      const jobId = startJob(audioFile, u.searchParams.get('text'), u.searchParams.get('mood'), u.searchParams.get('quality'), Number(u.searchParams.get('maxSeconds')), given, u.searchParams.get('imageSource'), setF ? setF.images : null);
       sendJSON(res, 200, { jobId });
       return;
     }
@@ -884,8 +973,32 @@ const server = http.createServer(async (req, res) => {
       if (data.imageSource === 'ai' && images.length >= 3 && images.length < count) { const base = images.slice(); while (images.length < count) images.push(base[images.length % base.length]); }
       if (images.length < 3) images = await searchImages(queries, count);
       if (images.length < 3) { sendJSON(res, 400, { error: 'لم أجد صورًا مناسبة. جرّب وصفًا آخر.' }); return; }
-      sendJSON(res, 200, { theme: THEMES[theme].ar, images: images.map(im => ({ src: im.b64 ? 'data:image/png;base64,' + im.b64 : '/api/img?u=' + encodeURIComponent(im.url), title: im.title || '', creator: im.creator || '', license: im.license || '' })) });
+      const preparedId = crypto.randomBytes(8).toString('hex');
+      preparedSets.set(preparedId, { images, theme: THEMES[theme].ar, created: Date.now() });
+      for (const [k, v] of preparedSets) if (Date.now() - v.created > 30 * 60 * 1000) preparedSets.delete(k);
+      sendJSON(res, 200, { preparedId, theme: THEMES[theme].ar, images: images.map(im => ({ src: im.b64 ? 'data:image/png;base64,' + im.b64 : '/api/img?u=' + encodeURIComponent(im.url), title: im.title || '', creator: im.creator || '', license: im.license || '' })) });
       return;
+    }
+    if (req.method === 'GET' && u.pathname === '/api/zip') {
+      const set = preparedSets.get(u.searchParams.get('id') || '');
+      if (!set) { sendJSON(res, 404, { error: 'الصور غير موجودة. جهّزها من جديد.' }); return; }
+      const files = [];
+      for (let i = 0; i < set.images.length; i++) {
+        const im = set.images[i];
+        let buf;
+        if (im.b64) buf = Buffer.from(im.b64, 'base64');
+        else {
+          const r = await fetchFollow(new URL(im.url), { 'User-Agent': 'SongVideoSite/1.0 (Arabic song-to-video site; contact via GitHub yy0653563-alt)', 'Accept': 'image/*' });
+          buf = await readBody(r, 15 * 1024 * 1024);
+          if (r.statusCode !== 200) continue;
+        }
+        const ext = buf[0] === 0x89 ? 'png' : (buf.slice(0, 4).toString() === 'RIFF' ? 'webp' : 'jpg');
+        files.push({ name: 'image' + (i + 1) + '.' + ext, data: buf });
+      }
+      if (!files.length) { sendJSON(res, 502, { error: 'تعذّر تجهيز ملف الصور.' }); return; }
+      const zip = zipStore(files);
+      res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': zip.length, 'Content-Disposition': 'attachment; filename="song-images.zip"' });
+      res.end(zip); return;
     }
     if (req.method === 'GET' && u.pathname === '/api/img') {
       const target = new URL(u.searchParams.get('u') || '');
