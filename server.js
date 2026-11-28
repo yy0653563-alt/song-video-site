@@ -497,6 +497,8 @@ a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:cente
 <select id="maxSeconds"><option value="30">30 ثانية تجربة</option><option value="60">دقيقة</option><option value="120">دقيقتان</option><option value="180">3 دقائق</option><option value="240" selected>4 دقائق</option></select>
 <label>الجودة</label>
 <select id="quality"><option value="480" selected>480p عامودي أسرع وأصغر</option><option value="720">720p عامودي أوضح</option></select>
+<label>طريقة الصناعة</label>
+<select id="renderMode"><option value="phone" selected>على الهاتف (أسرع)</option><option value="server">على السيرفر</option></select>
 <a class="bot" href="https://mistral-chat-app.onrender.com" target="_blank" rel="noopener">💬 بوت المحادثة مِداد</a>
 <h2>فيديوهاتي المحفوظة</h2>
 <div id="savedList"></div>
@@ -514,8 +516,6 @@ a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:cente
 <button id="wand" class="wand">🪄 عصا الذكاء: وسّع الوصف</button>
 <label>مصدر الصور</label>
 <select id="imageSource"><option value="web" selected>صور من الويب</option><option value="ai">توليد صور بمولدنا Agnes</option></select>
-<label>طريقة الصناعة</label>
-<select id="renderMode"><option value="phone" selected>على الهاتف (أسرع)</option><option value="server">على السيرفر</option></select>
 <button id="make">اصنع الفيديو</button>
 <div class="barwrap" id="barwrap"><div class="bar" id="bar"></div></div>
 <div id="status"></div>
