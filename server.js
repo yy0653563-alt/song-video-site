@@ -420,8 +420,6 @@ a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:cente
 <div class="sidebar" id="sidebar">
 <button class="close" id="closeSide">✕ إغلاق</button>
 <h2>الخيارات</h2>
-<label>مصدر الصور</label>
-<select id="imageSource"><option value="web" selected>صور من الويب</option><option value="ai">توليد صور بمولدنا Agnes</option></select>
 <label>نوع الصور</label>
 <select id="mood">
 <option value="">تلقائي من النص</option><option value="love">حب</option><option value="separation">فراق</option><option value="enthusiasm">حماس</option><option value="religious">ديني</option><option value="homeland">وطن</option><option value="sad">حزين</option><option value="happy">فرح</option><option value="nature">طبيعة</option><option value="night">ليل</option><option value="winter">شتاء</option>
@@ -437,7 +435,7 @@ a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:cente
 </div>
 <div class="card">
 <div class="top"><button class="menu" id="openSide">☰</button><h1>🎬 مِشهد الأغنية</h1></div>
-<div class="sub">ضع أغنية واكتب موضوعها أو كلمات منها، وسيختار الموقع صورًا تحاكي الأغنية ويصنع مقطع فيديو مرتبًا مع الصوت وتنقلات متحركة. الخيارات في القائمة الجانبية ☰.</div>
+<div class="sub">ضع أغنية واكتب موضوعها أو كلمات منها، وسيختار الموقع صورًا تحاكي الأغنية ويصنع مقطع فيديو مرتبًا مع الصوت وتنقلات متحركة. بقية الخيارات في القائمة الجانبية ☰.</div>
 <label>ملف الأغنية من هاتفك</label>
 <input id="file" type="file" accept="audio/*">
 <label>أو رابط MP3 مباشر</label>
@@ -445,6 +443,8 @@ a.dl{display:none;margin-top:12px;background:#16a34a;color:#fff;text-align:cente
 <label>موضوع الأغنية أو كلمات منها</label>
 <textarea id="text" rows="3" placeholder="مثال: صبية تنتظر بالشتاء"></textarea>
 <button id="wand" class="wand">🪄 عصا الذكاء: وسّع الوصف</button>
+<label>مصدر الصور</label>
+<select id="imageSource"><option value="web" selected>صور من الويب</option><option value="ai">توليد صور بمولدنا Agnes</option></select>
 <button id="make">اصنع الفيديو</button>
 <div class="barwrap" id="barwrap"><div class="bar" id="bar"></div></div>
 <div id="status"></div>
